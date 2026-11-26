@@ -203,6 +203,10 @@ async function upsertAd(
         primaryImageUrl: ad.primaryImageUrl,
         imageUrlsJson:
           ad.imageUrls.length > 0 ? JSON.stringify(ad.imageUrls) : null,
+        // Keep the date an ad was first stored with (a renewed Blocket ad
+        // shouldn't jump back to the top), but fill it in for ads stored
+        // before their source gave us one.
+        publishedAt: sql`COALESCE(${schema.ads.publishedAt}, ${ad.publishedAt?.getTime() ?? null})`,
         isAuction: ad.isAuction,
         totalBids: ad.totalBids,
         auctionEndAt: ad.auctionEndAt,

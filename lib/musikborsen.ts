@@ -22,6 +22,8 @@ type Product = {
   imageUrl: string | null;
   /** The shop holding the guitar, e.g. "Västerås". */
   city: string | null;
+  /** When the product photo was uploaded: the closest thing to a listing date. */
+  photoAt: Date | null;
 };
 
 function decodeEntities(s: string): string {
@@ -59,6 +61,14 @@ function parseCard(card: string): Product | null {
     ? decodeEntities(src).replace(/^\/\//, "https://")
     : null;
 
+  // The cards carry no date, but Shopify stamps each image URL with its
+  // upload time ("?v=1795707667", Unix seconds), and photos go up when the
+  // guitar is listed. Without it every ad would sort by when we first saw it,
+  // and a first import would fill the front page's "newest" list.
+  const stamp = Number(imageUrl?.match(/[?&]v=(\d{9,10})(?:&|$)/)?.[1]) * 1000;
+  const photoAt =
+    stamp > Date.UTC(2015, 0, 1) && stamp <= Date.now() ? new Date(stamp) : null;
+
   // "Mxr · Västerås · Finns i butik": brand, shop, stock.
   const meta = card.match(/class="card__meta[^"]*"[^>]*>([\s\S]*?)<\/p>/)?.[1];
   const city = meta ? (text(meta).split("·")[1]?.trim() ?? null) : null;
@@ -69,6 +79,7 @@ function parseCard(card: string): Product | null {
     priceAmount,
     imageUrl,
     city: city || null,
+    photoAt,
   };
 }
 
@@ -127,7 +138,7 @@ function toNormalizedAd(p: Product): NormalizedAd {
     canonicalUrl: `${BASE}/products/${p.handle}`,
     primaryImageUrl: p.imageUrl,
     imageUrls: p.imageUrl ? [p.imageUrl] : [],
-    publishedAt: null,
+    publishedAt: p.photoAt,
     isAuction: false,
     totalBids: null,
     auctionEndAt: null,
