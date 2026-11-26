@@ -8,6 +8,7 @@ import { dlxmusicAdapter } from "@/lib/dlxmusic";
 import { halkansAdapter } from "@/lib/halkans";
 import { gearloopAdapter } from "@/lib/gearloop";
 import {
+  SOURCES,
   SOURCE_IDS,
   type Adapter,
   type NormalizedAd,
@@ -25,15 +26,31 @@ const ADAPTERS: Adapter[] = [
 ];
 
 // Ads not seen by any sync for this long are hidden, even if their source
-// failed silently. Well above the sync interval so one bad run hides nothing.
+// is down. Well above the sync interval so one bad run hides nothing.
 const STALE_AFTER_MS = 24 * 60 * 60 * 1000;
 
-type SyncStats = {
+// A source that fails this many searches in a row is left alone for the rest
+// of the run, so an outage costs seconds instead of one timeout per model.
+const GIVE_UP_AFTER = 5;
+
+type SourceHealth = {
+  /** Model searches tried against this source. */
+  searches: number;
+  failures: number;
+  /** Model searches not tried because the source had already been given up on. */
+  skipped: number;
+  lastError: string | null;
+};
+
+export type SyncStats = {
   modelsProcessed: number;
   adsUpserted: number;
   adsNew: number;
   priceChanges: number;
   sourceBreakdown: Record<SourceId, { new: number; updated: number }>;
+  sourceHealth: Record<SourceId, SourceHealth>;
+  /** Sources this run could not read. Non-empty means the run needs a look. */
+  failedSources: SourceId[];
 };
 
 function emptyStats(): SyncStats {
@@ -41,8 +58,10 @@ function emptyStats(): SyncStats {
     SourceId,
     { new: number; updated: number }
   >;
+  const sourceHealth = {} as Record<SourceId, SourceHealth>;
   for (const id of SOURCE_IDS) {
     sourceBreakdown[id] = { new: 0, updated: 0 };
+    sourceHealth[id] = { searches: 0, failures: 0, skipped: 0, lastError: null };
   }
   return {
     modelsProcessed: 0,
@@ -50,7 +69,33 @@ function emptyStats(): SyncStats {
     adsNew: 0,
     priceChanges: 0,
     sourceBreakdown,
+    sourceHealth,
+    failedSources: [],
   };
+}
+
+/**
+ * A source counts as failed when the run gave up on it, when at least half its
+ * searches failed, or when a marketplace returned no ads at all in a full run
+ * (thousands of listings don't vanish; the response format changed). Shops
+ * are exempt from the last rule: a small one can have none of our models, and
+ * their adapters already fail on an empty catalogue.
+ */
+function findFailedSources(stats: SyncStats, fullRun: boolean): SourceId[] {
+  return SOURCE_IDS.filter((id) => {
+    const h = stats.sourceHealth[id];
+    if (h.skipped > 0) return true;
+    if (h.searches > 0 && h.failures * 2 >= h.searches) return true;
+    const ads = stats.sourceBreakdown[id].new + stats.sourceBreakdown[id].updated;
+    const configured = id !== "gearloop" || !!process.env.GEARLOOP_API_KEY;
+    return (
+      fullRun &&
+      configured &&
+      SOURCES[id].kind === "marketplace" &&
+      h.searches > 0 &&
+      ads === 0
+    );
+  });
 }
 
 async function syncModelForSource(
@@ -207,15 +252,37 @@ export async function runSync(modelIds?: number[]): Promise<SyncStats> {
       ? allModels.filter((m) => modelIds.includes(m.id))
       : allModels;
 
+    const failuresInARow = new Map<SourceId, number>();
+
     for (const m of targets) {
       for (const adapter of ADAPTERS) {
+        const health = stats.sourceHealth[adapter.id];
+        if ((failuresInARow.get(adapter.id) ?? 0) >= GIVE_UP_AFTER) {
+          health.skipped += 1;
+          continue;
+        }
+        health.searches += 1;
         try {
           await syncModelForSource(m.id, m.searchQuery, adapter, stats);
+          failuresInARow.set(adapter.id, 0);
         } catch (err) {
-          console.error(
-            `[sync] ${adapter.id} model ${m.id} (${m.searchQuery}) failed:`,
-            err,
-          );
+          const message = err instanceof Error ? err.message : String(err);
+          const inARow = (failuresInARow.get(adapter.id) ?? 0) + 1;
+          failuresInARow.set(adapter.id, inARow);
+          health.failures += 1;
+          // A source that is down fails every model the same way; log the
+          // error once and count the repeats.
+          if (message !== health.lastError) {
+            console.error(
+              `[sync] ${adapter.id} model ${m.id} (${m.searchQuery}) failed: ${message}`,
+            );
+          }
+          health.lastError = message;
+          if (inARow === GIVE_UP_AFTER) {
+            console.error(
+              `[sync] ${adapter.id} failed ${GIVE_UP_AFTER} searches in a row, skipping it for the rest of this run`,
+            );
+          }
         }
         // polite pause between source calls
         await new Promise((r) => setTimeout(r, 250));
@@ -223,10 +290,12 @@ export async function runSync(modelIds?: number[]): Promise<SyncStats> {
       stats.modelsProcessed += 1;
     }
 
-    // Adapters swallow their own errors and yield nothing, so a source that
-    // is down looks the same as an empty search and the per-model sweep in
-    // syncModelForSource never fires. Anything no source has confirmed
-    // recently is treated as gone; it comes back if a later sync sees it.
+    stats.failedSources = findFailedSources(stats, !modelIds);
+
+    // A failed search throws before the per-model sweep in syncModelForSource,
+    // so ads from a source that is down are never marked removed there.
+    // Anything no source has confirmed recently is treated as gone; it comes
+    // back if a later sync sees it.
     if (!modelIds) {
       const stale = await db.run(sql`
         UPDATE ads
@@ -247,6 +316,10 @@ export async function runSync(modelIds?: number[]): Promise<SyncStats> {
         adsUpserted: stats.adsUpserted,
         adsNew: stats.adsNew,
         priceChanges: stats.priceChanges,
+        error:
+          stats.failedSources.length > 0
+            ? `sources failed: ${stats.failedSources.join(", ")}`
+            : null,
       })
       .where(eq(schema.syncRuns.id, run!.id))
       .run();

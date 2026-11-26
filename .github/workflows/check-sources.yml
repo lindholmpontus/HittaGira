@@ -1,0 +1,30 @@
+name: check-sources
+
+# Runs one search against every source from a GitHub runner and prints what
+# came back. Doesn't touch the database. Some sources treat GitHub's servers
+# differently from a home connection, so this is the way to see what the sync
+# job sees.
+#
+# Manual trigger: Actions tab → "check-sources" → "Run workflow".
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - run: npm ci
+
+      - name: Check sources
+        env:
+          GEARLOOP_API_KEY: ${{ secrets.GEARLOOP_API_KEY }}
+        run: npm run check:sources

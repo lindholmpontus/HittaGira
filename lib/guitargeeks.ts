@@ -1,8 +1,11 @@
 import { z } from "zod";
+import { cachedCatalog, fetchJson, withRetry } from "./fetching";
 import { passesRelevance } from "./relevance";
 import type { Adapter, NormalizedAd } from "./sources";
 
 const BASE = "https://guitargeeks.se";
+const PER_PAGE = 100;
+const MAX_PAGES = 10;
 
 const ProductImage = z.object({
   src: z.string().url(),
@@ -21,29 +24,36 @@ const Product = z.object({
   permalink: z.string().url(),
   prices: ProductPrices,
   images: z.array(ProductImage),
+  is_in_stock: z.boolean().nullish(),
 });
+type Product = z.infer<typeof Product>;
 
-async function fetchPage(query: string, page: number) {
+async function fetchPage(page: number): Promise<Product[]> {
   const params = new URLSearchParams({
-    search: query,
-    per_page: "30",
+    per_page: String(PER_PAGE),
     page: String(page),
   });
   const url = `${BASE}/wp-json/wc/store/v1/products?${params.toString()}`;
-  const res = await fetch(url, {
-    headers: {
-      "user-agent": "HittaGira/0.1 (+personal)",
-      accept: "application/json",
-    },
-    cache: "no-store",
-  });
-  if (res.status === 404 || res.status === 400) return [];
-  if (!res.ok) {
-    throw new Error(`GuitarGeeks ${res.status} for "${query}" p${page}`);
-  }
-  const data: unknown = await res.json();
-  return z.array(Product.passthrough()).parse(data);
+  return withRetry(async () =>
+    z.array(Product.passthrough()).parse(await fetchJson(url)),
+  );
 }
+
+// The shop holds a few dozen products, and its own search wants the exact
+// phrase ("Fender Stratocaster" misses "Fender American Pro II
+// Stratocaster"). So we read the whole catalogue once and filter it per
+// model query, like the DLX and Halkans adapters.
+const getAllProducts = cachedCatalog(async () => {
+  const all: Product[] = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const products = await fetchPage(page);
+    all.push(...products);
+    if (products.length < PER_PAGE) break;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  if (all.length === 0) throw new Error("GuitarGeeks: no products returned");
+  return all;
+});
 
 function decodeEntities(s: string): string {
   return s
@@ -55,7 +65,7 @@ function decodeEntities(s: string): string {
     .replace(/&nbsp;/g, " ");
 }
 
-function normalize(p: z.infer<typeof Product>): NormalizedAd | null {
+function normalize(p: Product): NormalizedAd | null {
   const heading = decodeEntities(p.name);
   // Convert minor units (öre) to SEK.
   const minor = Number(p.prices.price);
@@ -87,29 +97,15 @@ function normalize(p: z.infer<typeof Product>): NormalizedAd | null {
 export const guitargeeksAdapter: Adapter = {
   id: "guitargeeks",
   label: "GuitarGeeks",
-  async *search(query: string, maxPages = 2) {
-    let page = 1;
-    while (page <= maxPages) {
-      let products;
-      try {
-        products = await fetchPage(query, page);
-      } catch (err) {
-        console.error(
-          `[guitargeeks] page ${page} for "${query}" failed:`,
-          err,
-        );
-        return;
-      }
-      if (products.length === 0) return;
-
-      const relevant = products
-        .filter((p) => passesRelevance(decodeEntities(p.name), query))
-        .map(normalize)
-        .filter((n): n is NormalizedAd => n !== null);
-
-      yield relevant;
-      if (products.length < 30) return;
-      page += 1;
-    }
+  async *search(query: string) {
+    const products = await getAllProducts();
+    yield products
+      .filter(
+        (p) =>
+          p.is_in_stock !== false &&
+          passesRelevance(decodeEntities(p.name), query),
+      )
+      .map(normalize)
+      .filter((n): n is NormalizedAd => n !== null);
   },
 };

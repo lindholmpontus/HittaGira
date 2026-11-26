@@ -1,179 +1,147 @@
-import { z } from "zod";
+import { cachedCatalog, fetchOk, withRetry } from "./fetching";
+import { getPlace } from "./places";
 import { passesRelevance } from "./relevance";
 import type { Adapter, NormalizedAd } from "./sources";
 
-const BASE = "https://musikborsen.se";
+// Musikbörsen moved from WordPress to Shopify in November 2026, which retired
+// the WP REST endpoint this adapter used. Shopify's products.json feed answers
+// scripts with 429 whatever the pace, so we read the public "Begagnat"
+// collection pages instead: one product type at a time, 24 cards per page.
+// robots.txt allows collection pages with a single filter.
+const BASE = "https://www.musikborsen.se";
+const COLLECTION_PATH = "/collections/begagnat";
+const PRODUCT_TYPES = ["Elgitarr", "Stålsträngad gitarr"];
+const PER_PAGE = 24;
+const MAX_PAGES = 40;
+const PAUSE_MS = 500;
 
-const ListItem = z.object({
-  id: z.number(),
-  slug: z.string(),
-  link: z.string().url(),
-  date: z.string().nullish(),
-  title: z.object({ rendered: z.string() }),
-  status: z.string().nullish(),
-});
-
-async function fetchList(query: string, page: number) {
-  const params = new URLSearchParams({
-    search: query,
-    per_page: "30",
-    page: String(page),
-    _fields: "id,slug,link,date,title,status",
-  });
-  const url = `${BASE}/wp-json/wp/v2/second_hand?${params.toString()}`;
-  const res = await fetch(url, {
-    headers: {
-      "user-agent": "HittaGira/0.1 (+personal)",
-      accept: "application/json",
-    },
-    cache: "no-store",
-  });
-  if (res.status === 400 || res.status === 404) return [];
-  if (!res.ok) {
-    throw new Error(`MusikBörsen list ${res.status} for "${query}" p${page}`);
-  }
-  const data: unknown = await res.json();
-  return z.array(ListItem.passthrough()).parse(data);
-}
+type Product = {
+  handle: string;
+  title: string;
+  priceAmount: number;
+  imageUrl: string | null;
+  /** The shop holding the guitar, e.g. "Västerås". */
+  city: string | null;
+};
 
 function decodeEntities(s: string): string {
   return s
-    .replace(/&amp;/g, "&")
-    .replace(/&#038;/g, "&")
-    .replace(/&#8211;/g, "–")
-    .replace(/&#8217;/g, "'")
-    .replace(/&#8220;/g, '"')
-    .replace(/&#8221;/g, '"')
+    .replace(/&#x?([0-9a-fA-F]+);/g, (whole, code: string) =>
+      String.fromCodePoint(parseInt(code, /x/i.test(whole) ? 16 : 10)),
+    )
     .replace(/&quot;/g, '"')
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
-    .replace(/&nbsp;/g, " ");
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&");
 }
 
-function extractMainImage(html: string): string | null {
-  // 1) Try og:image (some pages have it, most second-hand posts don't)
-  const og = html.match(
-    /<meta[^>]*?property=["']og:image["'][^>]*?content=["']([^"']+)["']/i,
-  );
-  if (og) return og[1];
-
-  // 2) Fall back to the first wp-content/uploads image with a size suffix
-  //    (e.g. ...-690x518.jpeg). Avoids tiny thumbnails and site logos.
-  const sized = html.match(
-    /https:\/\/musikborsen\.se\/wp-content\/uploads\/[^"' )]+-(\d{3,4})x\d{2,4}\.(?:jpe?g|png|webp)/i,
-  );
-  if (sized) return sized[0];
-
-  // 3) Last resort: any wp-content upload image.
-  const any = html.match(
-    /https:\/\/musikborsen\.se\/wp-content\/uploads\/[^"' )]+\.(?:jpe?g|png|webp)/i,
-  );
-  return any ? any[0] : null;
+function text(html: string): string {
+  return decodeEntities(html.replace(/<[^>]+>/g, " "))
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
-function extractPrice(html: string): number | null {
-  // Strip scripts so we don't pick up JS literals.
-  const body = html.replace(/<script[\s\S]*?<\/script>/gi, "");
-  // Collect every "X kr" on the page. Capture an optional "/månad" suffix so
-  // we can drop financing copy like "från 999 kr/månad".
-  const re =
-    /(\d{1,3}(?:[\s. ]\d{3})+|\d{3,7})\s*kr\b\s*(\/?\s*m[åa]n(?:ad)?\.?)?/gi;
-  const candidates: number[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(body)) !== null) {
-    if (match[2]) continue; // skip "/månad" financing copy
-    const n = Number(match[1].replace(/[\s. ]/g, ""));
-    if (!Number.isFinite(n) || n < 500 || n > 9_999_999) continue;
-    candidates.push(n);
+/** Parses one `<article class="card">` block; null when it isn't for sale. */
+function parseCard(card: string): Product | null {
+  const handle = card.match(/href="\/products\/([^"?#]+)"/)?.[1];
+  const title = card.match(/class="card__title"[^>]*>([\s\S]*?)<\/h3>/)?.[1];
+  if (!handle || !title) return null;
+  if (/class="stock stock--out"/.test(card)) return null;
+
+  // "1 199 kr". A reduced price is shown as price__now next to the old one.
+  const priceText = card.match(/class="price__now"[^>]*>([^<]+)</)?.[1];
+  const priceAmount = priceText ? Number(priceText.replace(/[^\d]/g, "")) : NaN;
+  if (!Number.isFinite(priceAmount) || priceAmount < 1) return null;
+
+  const src = card.match(/<img[^>]+src="([^"]+)"/)?.[1];
+  const imageUrl = src
+    ? decodeEntities(src).replace(/^\/\//, "https://")
+    : null;
+
+  // "Mxr · Västerås · Finns i butik": brand, shop, stock.
+  const meta = card.match(/class="card__meta[^"]*"[^>]*>([\s\S]*?)<\/p>/)?.[1];
+  const city = meta ? (text(meta).split("·")[1]?.trim() ?? null) : null;
+
+  return {
+    handle,
+    title: text(title),
+    priceAmount,
+    imageUrl,
+    city: city || null,
+  };
+}
+
+async function fetchPage(
+  productType: string,
+  page: number,
+): Promise<{ products: Product[]; cards: number }> {
+  const params = new URLSearchParams({ "filter.p.product_type": productType });
+  if (page > 1) params.set("page", String(page));
+  const url = `${BASE}${COLLECTION_PATH}?${params.toString()}`;
+  const res = await withRetry(() => fetchOk(url, { accept: "text/html" }));
+  const html = await res.text();
+  const cards = html.split(/<article class="card"/).slice(1);
+  const products: Product[] = [];
+  for (const card of cards) {
+    const parsed = parseCard(card);
+    if (parsed) products.push(parsed);
   }
-  if (candidates.length === 0) return null;
-  // Product price is the largest "X kr" on the page — shipping & fees are smaller.
-  return Math.max(...candidates);
+  return { products, cards: cards.length };
 }
 
-async function fetchDetails(link: string): Promise<{
-  primaryImageUrl: string | null;
-  priceAmount: number | null;
-}> {
-  try {
-    const res = await fetch(link, {
-      headers: {
-        "user-agent": "HittaGira/0.1 (+personal)",
-        accept: "text/html",
-      },
-      cache: "no-store",
-    });
-    if (!res.ok) return { primaryImageUrl: null, priceAmount: null };
-    const html = await res.text();
-    return {
-      primaryImageUrl: extractMainImage(html),
-      priceAmount: extractPrice(html),
-    };
-  } catch {
-    return { primaryImageUrl: null, priceAmount: null };
+// All or nothing: a half-read catalogue would make the sync mark every ad in
+// the missing half as removed.
+const getAllProducts = cachedCatalog(async () => {
+  const byHandle = new Map<string, Product>();
+  for (const productType of PRODUCT_TYPES) {
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const { products, cards } = await fetchPage(productType, page);
+      // No cards on the first page means the markup changed.
+      if (page === 1 && cards === 0) {
+        throw new Error(`Musikbörsen: no products found for "${productType}"`);
+      }
+      for (const p of products) byHandle.set(p.handle, p);
+      if (cards < PER_PAGE) break;
+      await new Promise((r) => setTimeout(r, PAUSE_MS));
+    }
   }
-}
+  return [...byHandle.values()];
+});
 
-async function sleep(ms: number) {
-  return new Promise((r) => setTimeout(r, ms));
+function toNormalizedAd(p: Product): NormalizedAd {
+  // Each guitar sits in one of Musikbörsen's shops. When that city is one of
+  // our curated places, use its centre so the "within X km" filter catches it.
+  const place = getPlace(p.city);
+  return {
+    sourceAdId: p.handle,
+    heading: p.title,
+    priceAmount: p.priceAmount,
+    priceCurrency: "SEK",
+    location: p.city,
+    lat: place?.lat ?? null,
+    lon: place?.lon ?? null,
+    organisationName: "Musikbörsen",
+    isRetailer: true,
+    tradeType: null,
+    canonicalUrl: `${BASE}/products/${p.handle}`,
+    primaryImageUrl: p.imageUrl,
+    imageUrls: p.imageUrl ? [p.imageUrl] : [],
+    publishedAt: null,
+    isAuction: false,
+    totalBids: null,
+    auctionEndAt: null,
+    buyNowPrice: null,
+  };
 }
 
 export const musikborsenAdapter: Adapter = {
   id: "musikborsen",
   label: "MusikBörsen",
-  async *search(query: string, maxPages = 2) {
-    let page = 1;
-    while (page <= maxPages) {
-      let items;
-      try {
-        items = await fetchList(query, page);
-      } catch (err) {
-        console.error(
-          `[musikborsen] list page ${page} for "${query}" failed:`,
-          err,
-        );
-        return;
-      }
-      if (items.length === 0) return;
-
-      const relevant = items.filter((it) =>
-        passesRelevance(decodeEntities(it.title.rendered), query),
-      );
-
-      const normalized: NormalizedAd[] = [];
-      for (const it of relevant) {
-        const heading = decodeEntities(it.title.rendered);
-        const { primaryImageUrl, priceAmount } = await fetchDetails(it.link);
-        // Skip listings where we couldn't pull a price — the UI relies on it.
-        if (priceAmount == null) {
-          continue;
-        }
-        normalized.push({
-          sourceAdId: String(it.id),
-          heading,
-          priceAmount,
-          priceCurrency: "SEK",
-          location: null,
-          lat: null,
-          lon: null,
-          organisationName: "Musikbörsen",
-          isRetailer: true,
-          tradeType: null,
-          canonicalUrl: it.link,
-          primaryImageUrl,
-          imageUrls: primaryImageUrl ? [primaryImageUrl] : [],
-          publishedAt: it.date ? new Date(it.date) : null,
-          isAuction: false,
-          totalBids: null,
-          auctionEndAt: null,
-          buyNowPrice: null,
-        });
-        await sleep(200);
-      }
-
-      yield normalized;
-      if (items.length < 30) return;
-      page += 1;
-    }
+  async *search(query: string) {
+    const products = await getAllProducts();
+    yield products
+      .filter((p) => passesRelevance(p.title, query))
+      .map(toNormalizedAd);
   },
 };

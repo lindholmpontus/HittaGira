@@ -1,12 +1,18 @@
 import { z } from "zod";
+import { fetchJson, withRetry } from "./fetching";
 import { passesRelevance } from "./relevance";
 import { isDirectlyIndexedShop, type Adapter, type NormalizedAd } from "./sources";
 
-const BASE = process.env.BLOCKET_API_BASE ?? "https://blocket-api.se";
+// The search endpoint behind blocket.se's own result pages. It's undocumented
+// and can change without notice. Until November 2026 we went through the
+// hosted wrapper at blocket-api.se, which was taken offline; this is the
+// endpoint that wrapper called.
+const SEARCH_URL =
+  "https://www.blocket.se/recommerce/forsale/search/api/search/SEARCH_ID_BAP_COMMON";
 
-// Blocket category for "Leisure, hobby & entertainment" — covers musical instruments.
+// Blocket category "Underhållning och hobby" — covers musical instruments.
 // Filtering here eliminates Aston Martin cars, La Martina clothing, Chris Martin furniture, etc.
-const HOBBY_CATEGORY = "FRITID_HOBBY_OCH_UNDERHALLNING";
+const HOBBY_CATEGORY = "0.86";
 
 const BlocketDoc = z.object({
   ad_id: z.number(),
@@ -52,20 +58,14 @@ const SearchResponse = z.object({
 
 async function fetchPage(query: string, page: number) {
   const params = new URLSearchParams({
-    query,
-    sort_order: "PUBLISHED_DESC",
+    q: query,
+    page: String(page),
+    sort: "PUBLISHED_DESC",
     category: HOBBY_CATEGORY,
   });
-  if (page > 1) params.set("page", String(page));
-  const res = await fetch(`${BASE}/v1/search?${params.toString()}`, {
-    headers: { "user-agent": "HittaGira/0.1 (+personal)" },
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`Blocket API ${res.status}: ${body.slice(0, 200)}`);
-  }
-  return SearchResponse.parse(await res.json());
+  return withRetry(async () =>
+    SearchResponse.parse(await fetchJson(`${SEARCH_URL}?${params.toString()}`)),
+  );
 }
 
 function normalize(doc: z.infer<typeof BlocketDoc>): NormalizedAd {

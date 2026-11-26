@@ -1,14 +1,10 @@
+import { cachedCatalog, fetchOk, withRetry } from "./fetching";
 import { passesRelevance } from "./relevance";
 import type { Adapter, NormalizedAd } from "./sources";
 
 const BASE = "https://www.dlxmusic.se";
 const CATEGORY_PATH = "/dlx/used-b-stock/gitarr-bas-begagnat-b-stock-demo";
 const MAX_PAGES = 8;
-
-// Stale-while-revalidate cache, per Node.js process. The sync loop calls
-// `search()` once per model — without this we'd re-fetch 5 pages × 64 models.
-const CACHE_TTL_MS = 30 * 60 * 1000;
-let cache: { at: number; items: ParsedProduct[] } | null = null;
 
 type ParsedProduct = {
   articleNumber: string;
@@ -84,16 +80,7 @@ function parseBlock(block: string): ParsedProduct | null {
 
 async function fetchPage(page: number): Promise<ParsedProduct[]> {
   const url = `${BASE}${CATEGORY_PATH}?page=${page}`;
-  const res = await fetch(url, {
-    headers: {
-      "user-agent": "HittaGira/0.1 (+personal)",
-      accept: "text/html",
-    },
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    throw new Error(`DLX ${res.status} for page ${page}`);
-  }
+  const res = await withRetry(() => fetchOk(url, { accept: "text/html" }));
   const html = await res.text();
   // Split by product-list__item li tags
   const blocks = html.split(/<li[^>]*class="[^"]*product-list__item/);
@@ -106,27 +93,22 @@ async function fetchPage(page: number): Promise<ParsedProduct[]> {
   return items;
 }
 
-async function getAllProducts(): Promise<ParsedProduct[]> {
-  const now = Date.now();
-  if (cache && now - cache.at < CACHE_TTL_MS) return cache.items;
-
+// All or nothing: a half-read catalogue would make the sync mark every ad in
+// the missing half as removed. The sync loop calls `search()` once per model,
+// so the catalogue is loaded once and cached.
+const getAllProducts = cachedCatalog(async () => {
   const all: ParsedProduct[] = [];
   for (let page = 1; page <= MAX_PAGES; page++) {
-    let items: ParsedProduct[];
-    try {
-      items = await fetchPage(page);
-    } catch (err) {
-      console.error(`[dlxmusic] page ${page} failed:`, err);
-      break;
-    }
+    const items = await fetchPage(page);
     if (items.length === 0) break;
     all.push(...items);
     // Polite pause
     await new Promise((r) => setTimeout(r, 250));
   }
-  cache = { at: now, items: all };
+  // An empty first page means the markup changed, not that the shop is empty.
+  if (all.length === 0) throw new Error("DLX: no products found on page 1");
   return all;
-}
+});
 
 function toNormalizedAd(p: ParsedProduct): NormalizedAd {
   return {
@@ -155,13 +137,7 @@ export const dlxmusicAdapter: Adapter = {
   id: "dlxmusic",
   label: "DLX Music",
   async *search(query: string) {
-    let products: ParsedProduct[];
-    try {
-      products = await getAllProducts();
-    } catch (err) {
-      console.error(`[dlxmusic] catalog fetch failed:`, err);
-      return;
-    }
+    const products = await getAllProducts();
     const matches = products
       .filter((p) => passesRelevance(p.name, query))
       .map(toNormalizedAd);

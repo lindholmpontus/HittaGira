@@ -1,3 +1,4 @@
+import { cachedCatalog, fetchOk, withRetry } from "./fetching";
 import { passesRelevance } from "./relevance";
 import type { Adapter, NormalizedAd } from "./sources";
 
@@ -9,9 +10,6 @@ const CATEGORIES = [
   "https://www.halkans.com/products/instruments/electricguitars/",
   "https://www.halkans.com/products/instruments/acoustic_steel/",
 ];
-
-const CACHE_TTL_MS = 30 * 60 * 1000;
-let cache: { at: number; items: HalkansProduct[] } | null = null;
 
 type HalkansProduct = {
   id: string;
@@ -93,11 +91,7 @@ function pickImage(block: string): string | null {
 }
 
 async function parseCategory(url: string): Promise<HalkansProduct[]> {
-  const res = await fetch(url, {
-    headers: { "user-agent": "HittaGira/0.1 (+personal)", accept: "text/html" },
-    cache: "no-store",
-  });
-  if (!res.ok) throw new Error(`Halkans ${res.status} for ${url}`);
+  const res = await withRetry(() => fetchOk(url, { accept: "text/html" }));
   const html = await res.text();
 
   // Each guitar is a <div class="entry-content product-content"> block.
@@ -136,27 +130,19 @@ async function parseCategory(url: string): Promise<HalkansProduct[]> {
   return items;
 }
 
-async function getAllProducts(): Promise<HalkansProduct[]> {
-  const now = Date.now();
-  if (cache && now - cache.at < CACHE_TTL_MS) return cache.items;
-
+// All or nothing: a half-read catalogue would make the sync mark every ad in
+// the missing half as removed.
+const getAllProducts = cachedCatalog(async () => {
   const byId = new Map<string, HalkansProduct>();
   for (const url of CATEGORIES) {
-    let items: HalkansProduct[];
-    try {
-      items = await parseCategory(url);
-    } catch (err) {
-      console.error(`[halkans] ${url} failed:`, err);
-      continue;
-    }
+    const items = await parseCategory(url);
+    // An empty category page means the markup changed.
+    if (items.length === 0) throw new Error(`Halkans: no products on ${url}`);
     for (const it of items) if (!byId.has(it.id)) byId.set(it.id, it);
     await new Promise((r) => setTimeout(r, 250));
   }
-
-  const all = [...byId.values()];
-  cache = { at: now, items: all };
-  return all;
-}
+  return [...byId.values()];
+});
 
 function toNormalizedAd(p: HalkansProduct): NormalizedAd {
   return {
@@ -186,13 +172,7 @@ export const halkansAdapter: Adapter = {
   id: "halkans",
   label: "Halkans",
   async *search(query: string) {
-    let products: HalkansProduct[];
-    try {
-      products = await getAllProducts();
-    } catch (err) {
-      console.error(`[halkans] catalog fetch failed:`, err);
-      return;
-    }
+    const products = await getAllProducts();
     const matches = products
       .filter((p) => passesRelevance(p.name, query))
       .map(toNormalizedAd);

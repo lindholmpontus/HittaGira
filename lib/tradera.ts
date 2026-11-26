@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { fetchOk, withRetry } from "./fetching";
 import { passesRelevance } from "./relevance";
 import type { Adapter, NormalizedAd } from "./sources";
 
@@ -68,7 +69,15 @@ function extractSearchPayload(html: string): unknown {
     .map((m) => JSON.parse(m[1]) as string)
     .join("");
   const at = flight.indexOf(RESULTS_MARKER);
-  if (at === -1) throw new Error("Tradera: search results not found in HTML");
+  if (at === -1) {
+    // Tradera answers clients it takes for bots with a JavaScript challenge
+    // page (200, <title>Client Challenge</title>) instead of the results.
+    throw new Error(
+      /<title>Client Challenge/i.test(html)
+        ? "Tradera: got the bot challenge page instead of search results"
+        : "Tradera: search results not found in HTML",
+    );
+  }
   return JSON.parse(sliceJsonValue(flight, at + RESULTS_MARKER.length));
 }
 
@@ -91,20 +100,13 @@ async function fetchPage(query: string, page: number) {
   });
   if (page > 1) params.set("paging", String(page));
   const url = `${BASE}/search?${params.toString()}`;
-  const res = await fetch(url, {
-    headers: {
-      "user-agent":
-        "Mozilla/5.0 (compatible; HittaGira/0.1; +personal-project)",
+  return withRetry(async () => {
+    const res = await fetchOk(url, {
       accept: "text/html,application/xhtml+xml",
       "accept-language": "sv-SE,sv;q=0.9,en;q=0.8",
-    },
-    cache: "no-store",
+    });
+    return SearchPayload.parse(extractSearchPayload(await res.text())).result;
   });
-  if (!res.ok) {
-    throw new Error(`Tradera ${res.status} for ${url}`);
-  }
-  const html = await res.text();
-  return SearchPayload.parse(extractSearchPayload(html)).result;
 }
 
 function normalize(item: z.infer<typeof TraderaItem>): NormalizedAd {
@@ -152,13 +154,7 @@ export const traderaAdapter: Adapter = {
   async *search(query: string, maxPages = 5) {
     let page = 1;
     while (page <= maxPages) {
-      let result;
-      try {
-        result = await fetchPage(query, page);
-      } catch (err) {
-        console.error(`[tradera] page ${page} for "${query}" failed:`, err);
-        return;
-      }
+      const result = await fetchPage(query, page);
       const relevant = result.items.filter((it) =>
         passesRelevance(it.shortDescription, query),
       );

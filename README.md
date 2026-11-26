@@ -57,20 +57,22 @@ app/                  Next.js routes (App Router)
 components/           Card, logo, nav, watchlist button
 lib/
   sources.ts          Source registry (id, label, colour)
-  blocket.ts          Blocket adapter — unofficial REST API
-  tradera.ts          Tradera adapter — extracts __NEXT_DATA__
-  musikborsen.ts      Musikbörsen adapter — WP REST + per-page scrape
+  blocket.ts          Blocket adapter — blocket.se's own search endpoint
+  tradera.ts          Tradera adapter — reads the search page's RSC payload
+  musikborsen.ts      Musikbörsen adapter — Shopify collection HTML scrape
   guitargeeks.ts      GuitarGeeks adapter — WooCommerce Store API
   dlxmusic.ts         DLX Music adapter — Litium HTML scrape
   halkans.ts          Halkans adapter — WordPress HTML scrape
   gearloop.ts         Gearloop adapter — official REST API (needs a key)
+  fetching.ts         Timeout, retry and catalogue cache shared by the adapters
   sync.ts             Orchestrates per-model fetches and DB upserts
   catalog.ts          Seed data: manufacturers, models, search queries
 db/
   schema.ts           Drizzle schema (manufacturers, models, ads, …)
   client.ts           libSQL client + Drizzle binding
 .github/workflows/
-  sync.yml            Cron — runs sync every 30 min
+  sync.yml            Cron — runs sync three times a day
+  check-sources.yml   Manual — tests every source from a GitHub runner
 public/
   logos/              Maker wordmarks
 ```
@@ -85,6 +87,7 @@ public/
 | `npm run db:migrate` | Apply Drizzle migrations to the Turso DB           |
 | `npm run db:seed`    | Sync `lib/catalog.ts` into the DB (idempotent)     |
 | `npm run sync`       | Pull fresh listings from every source              |
+| `npm run check:sources` | One search per source, no DB writes — shows which source is broken |
 
 `npm run db:seed` is idempotent — it updates existing makers/models and
 deletes any rows whose slug is no longer in `lib/catalog.ts` (ads cascade).
@@ -153,9 +156,15 @@ In your GitHub repo: **Settings → Secrets and variables → Actions →
 - `TURSO_AUTH_TOKEN` (same as Vercel)
 - `GEARLOOP_API_KEY` (the Gearloop key)
 
-The workflow at `.github/workflows/sync.yml` will run every 30 minutes
+The workflow at `.github/workflows/sync.yml` will run three times a day
 and pull fresh listings into Turso. Vercel reads from Turso, so the live
 site updates automatically.
+
+The run fails (and GitHub emails you) when a source can't be read; the ads
+from the other sources are still saved. To see what's wrong, run the
+`check-sources` workflow from the Actions tab, or `npm run check:sources`
+locally. Some sources answer GitHub's servers differently from a home
+connection, so the two can disagree.
 
 ### 5. (Optional) Custom domain
 

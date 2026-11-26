@@ -9,7 +9,7 @@ const nextConfig: NextConfig = {
     remotePatterns: [
       { protocol: "https", hostname: "images.blocketcdn.se" },
       { protocol: "https", hostname: "img.tradera.net" },
-      { protocol: "https", hostname: "musikborsen.se" },
+      { protocol: "https", hostname: "www.musikborsen.se" },
       { protocol: "https", hostname: "guitargeeks.se" },
       { protocol: "https", hostname: "www.dlxmusic.se" },
     ],

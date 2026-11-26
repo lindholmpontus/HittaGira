@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { cachedCatalog, fetchJson, withRetry } from "./fetching";
 import { getPlace } from "./places";
 import { passesRelevance } from "./relevance";
 import type { Adapter, NormalizedAd } from "./sources";
@@ -19,8 +20,6 @@ const MAX_PAGES = 30;
 // The key allows 60 requests/minute, but the sync loop calls `search()` once
 // per model (60+). So, like DLX and Halkans, we fetch both guitar categories
 // once and filter the cached catalogue per model query.
-const CACHE_TTL_MS = 30 * 60 * 1000;
-let cache: { at: number; items: Listing[] } | null = null;
 
 // Gearloop asked for this on every link back to them.
 const UTM_SOURCE = "hittagira";
@@ -73,51 +72,33 @@ async function fetchPage(
     page: String(page),
   });
   const url = `${BASE}/listings?${params.toString()}`;
-  for (let attempt = 0; ; attempt++) {
-    const res = await fetch(url, {
-      headers: {
-        authorization: `Bearer ${apiKey}`,
-        accept: "application/json",
-        "user-agent": "HittaGira/0.1 (+https://hittagira.se)",
-      },
-      cache: "no-store",
-    });
-    if (res.status === 429 && attempt === 0) {
-      const wait = Math.min(Number(res.headers.get("retry-after")) || 60, 60);
-      console.warn(`[gearloop] rate limited, retrying in ${wait}s`);
-      await new Promise((r) => setTimeout(r, wait * 1000));
-      continue;
-    }
-    if (!res.ok) {
-      throw new Error(`Gearloop ${res.status} for ${url}: ${await res.text()}`);
-    }
-    return ListingsPage.parse(await res.json());
-  }
+  // Retries cover 429s (waiting out Retry-After) and the empty HTML page the
+  // API host now and then answers GitHub's runners with.
+  return withRetry(async () =>
+    ListingsPage.parse(
+      await fetchJson(url, { authorization: `Bearer ${apiKey}` }),
+    ),
+  );
 }
 
-async function getAllListings(apiKey: string): Promise<Listing[]> {
-  const now = Date.now();
-  if (cache && now - cache.at < CACHE_TTL_MS) return cache.items;
-
+// All or nothing: a half-read catalogue would make the sync mark every ad in
+// the missing half as removed.
+async function loadAllListings(apiKey: string): Promise<Listing[]> {
   const all: Listing[] = [];
   for (const category of CATEGORIES) {
     for (let page = 1; page <= MAX_PAGES; page++) {
-      let result;
-      try {
-        result = await fetchPage(apiKey, category, page);
-      } catch (err) {
-        console.error(`[gearloop] category ${category} page ${page} failed:`, err);
-        break;
-      }
+      const result = await fetchPage(apiKey, category, page);
       all.push(...result.data);
       if (!result.pagination.has_more) break;
       // Polite pause
       await new Promise((r) => setTimeout(r, 250));
     }
   }
-  cache = { at: now, items: all };
+  if (all.length === 0) throw new Error("Gearloop: no listings returned");
   return all;
 }
+
+let getAllListings: (() => Promise<Listing[]>) | null = null;
 
 function withUtm(url: string): string {
   const u = new URL(url);
@@ -168,13 +149,8 @@ export const gearloopAdapter: Adapter = {
       }
       return;
     }
-    let listings: Listing[];
-    try {
-      listings = await getAllListings(apiKey);
-    } catch (err) {
-      console.error(`[gearloop] catalog fetch failed:`, err);
-      return;
-    }
+    getAllListings ??= cachedCatalog(() => loadAllListings(apiKey));
+    const listings = await getAllListings();
     const matches = listings
       .filter(
         (l) =>
