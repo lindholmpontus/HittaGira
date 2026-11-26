@@ -1,7 +1,7 @@
 # HittaGira
 
 An independent register of used guitars in Sweden — aggregates listings
-from Blocket, Tradera, Gearloop, Musikbörsen, GuitarGeeks, DLX Music and
+from Blocket, Tradera, Gearloop, Musikbörsen, GuitarGeeks and
 Halkans into one
 editorial browsing experience.
 
@@ -61,7 +61,6 @@ lib/
   tradera.ts          Tradera adapter — reads the search page's RSC payload
   musikborsen.ts      Musikbörsen adapter — Shopify collection HTML scrape
   guitargeeks.ts      GuitarGeeks adapter — WooCommerce Store API
-  dlxmusic.ts         DLX Music adapter — Litium HTML scrape
   halkans.ts          Halkans adapter — WordPress HTML scrape
   gearloop.ts         Gearloop adapter — official REST API (needs a key)
   fetching.ts         Timeout, retry and catalogue cache shared by the adapters

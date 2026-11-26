@@ -3,7 +3,6 @@ export type SourceId =
   | "tradera"
   | "musikborsen"
   | "guitargeeks"
-  | "dlxmusic"
   | "halkans"
   | "gearloop";
 
@@ -48,13 +47,6 @@ export const SOURCES: Record<SourceId, SourceMeta> = {
     color: "#1F6B6B",
     kind: "shop",
     blocketOrgPatterns: ["guitargeeks", "guitar geeks"],
-  },
-  dlxmusic: {
-    id: "dlxmusic",
-    label: "DLX Music",
-    color: "#6B3F6B",
-    kind: "shop",
-    blocketOrgPatterns: ["dlx music", "dlxmusic"],
   },
   halkans: {
     id: "halkans",

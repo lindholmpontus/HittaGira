@@ -11,7 +11,6 @@ const nextConfig: NextConfig = {
       { protocol: "https", hostname: "img.tradera.net" },
       { protocol: "https", hostname: "www.musikborsen.se" },
       { protocol: "https", hostname: "guitargeeks.se" },
-      { protocol: "https", hostname: "www.dlxmusic.se" },
     ],
   },
 };

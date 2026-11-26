@@ -5,7 +5,7 @@
 // of those suburbs automatically via the distance filter — see lib/geo.ts.
 //
 // Only Blocket ads carry coordinates today, so the radius filter only matches
-// Blocket listings; fixed-location shops (Halkans, DLX, …) have no coords and
+// Blocket listings; fixed-location shops (Halkans, …) have no coords and
 // fall outside any radius.
 
 export type Place = { name: string; lat: number; lon: number };

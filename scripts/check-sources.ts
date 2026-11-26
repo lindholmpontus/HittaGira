@@ -7,7 +7,6 @@ import { blocketAdapter } from "../lib/blocket";
 import { traderaAdapter } from "../lib/tradera";
 import { musikborsenAdapter } from "../lib/musikborsen";
 import { guitargeeksAdapter } from "../lib/guitargeeks";
-import { dlxmusicAdapter } from "../lib/dlxmusic";
 import { halkansAdapter } from "../lib/halkans";
 import { gearloopAdapter } from "../lib/gearloop";
 import type { Adapter } from "../lib/sources";
@@ -17,7 +16,6 @@ const ADAPTERS: Adapter[] = [
   traderaAdapter,
   musikborsenAdapter,
   guitargeeksAdapter,
-  dlxmusicAdapter,
   halkansAdapter,
   gearloopAdapter,
 ];

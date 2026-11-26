@@ -42,7 +42,7 @@ async function fetchPage(page: number): Promise<Product[]> {
 // The shop holds a few dozen products, and its own search wants the exact
 // phrase ("Fender Stratocaster" misses "Fender American Pro II
 // Stratocaster"). So we read the whole catalogue once and filter it per
-// model query, like the DLX and Halkans adapters.
+// model query, like the Halkans adapter.
 const getAllProducts = cachedCatalog(async () => {
   const all: Product[] = [];
   for (let page = 1; page <= MAX_PAGES; page++) {

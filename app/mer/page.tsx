@@ -65,8 +65,7 @@ export default function MerPage() {
             ,{" "}
             <span className="string-underline">Gearloop</span>,{" "}
             <span className="string-underline">Musikbörsen</span>,{" "}
-            <span className="string-underline">GuitarGeeks</span>,{" "}
-            <span className="string-underline">DLX Music</span> och{" "}
+            <span className="string-underline">GuitarGeeks</span> och{" "}
             <span className="string-underline">Halkans</span> — och visar
             dig det nyaste först.
           </p>

@@ -18,7 +18,7 @@ const PER_PAGE = 100;
 const MAX_PAGES = 30;
 
 // The key allows 60 requests/minute, but the sync loop calls `search()` once
-// per model (60+). So, like DLX and Halkans, we fetch both guitar categories
+// per model (60+). So, like Halkans, we fetch both guitar categories
 // once and filter the cached catalogue per model query.
 
 // Gearloop asked for this on every link back to them.

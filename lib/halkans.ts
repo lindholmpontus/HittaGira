@@ -4,8 +4,8 @@ import type { Adapter, NormalizedAd } from "./sources";
 
 // Halkans Rockhouse (Stockholm) lists its whole used stock on two long
 // WordPress pages — one per guitar type. We fetch both once and filter the
-// combined catalogue per model query, the same approach the DLX Music adapter
-// uses. There are no per-product pages, so cards link back to the category.
+// combined catalogue per model query. There are no per-product pages, so
+// cards link back to the category.
 const CATEGORIES = [
   "https://www.halkans.com/products/instruments/electricguitars/",
   "https://www.halkans.com/products/instruments/acoustic_steel/",
