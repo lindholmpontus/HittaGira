@@ -40,4 +40,9 @@ jobs:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           GEARLOOP_API_KEY: ${{ secrets.GEARLOOP_API_KEY }}
+          # DLX Music (406) and GuitarGeeks (403, Imunify360 bot protection)
+          # refuse GitHub's runners but answer a home connection. Until they
+          # are synced from somewhere else, their failures are warnings and
+          # don't fail the run. Remove an id here once it works again.
+          SYNC_TOLERATE_FAILURES: dlxmusic,guitargeeks
         run: npm run sync
