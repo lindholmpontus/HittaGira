@@ -1,15 +1,20 @@
 name: sync
 
 # Pulls fresh listings from every source and writes to Turso.
-# Runs every 30 minutes — the sync itself takes ~5-10 min so going faster
-# would mean we're constantly syncing. Crank this up or down by editing the
-# cron expression below.
+# Runs three times a day: 04:17, 12:17 and 20:17 UTC (an hour or two later in
+# Swedish time). The odd minute keeps clear of the top of the hour, when
+# GitHub delays or drops scheduled runs. Ads no run has seen for 24 hours are
+# hidden (STALE_AFTER_MS in lib/sync.ts), so keep the gap between runs well
+# under that if you change the cron expression below.
+#
+# The run goes red when a source can't be read, even though the ads from the
+# other sources are saved. GitHub emails the repo owner about failed runs.
 #
 # Manual trigger: Actions tab → "sync" → "Run workflow".
 
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "17 4,12,20 * * *"
   workflow_dispatch:
 
 concurrency:
